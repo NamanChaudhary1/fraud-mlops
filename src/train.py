@@ -1,5 +1,5 @@
 import json
-
+import os
 import mlflow
 import mlflow.xgboost
 from xgboost import XGBClassifier
@@ -7,7 +7,7 @@ from sklearn.metrics import average_precision_score, precision_recall_curve
 
 from src.data import load_split
 
-mlflow.set_tracking_uri("sqlite:///mlflow.db")
+mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db"))
 mlflow.set_experiment("fraud-detection")
 
 X_tr, y_tr, X_te, y_te = load_split()
