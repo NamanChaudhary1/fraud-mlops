@@ -1,6 +1,6 @@
-pandas
-scikit-learn
-xgboost
-mlflow
-dvc
-pytest
+dvc==3.67.1
+mlflow==3.18.0
+pandas==2.3.3
+pytest==9.2.0
+scikit-learn==1.7.2
+xgboost==3.2.0
