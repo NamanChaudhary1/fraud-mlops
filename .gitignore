@@ -2,3 +2,7 @@
 mlflow.db
 mlruns/
 __pycache__/
+.env
+fraud.json
+normal.json
+monitoring/*.csv
