@@ -1,0 +1,10 @@
+stages:
+  train:
+    cmd: python -m src.train
+    deps:
+      - src/train.py
+      - src/data.py
+      - data/creditcard.csv
+    metrics:
+      - metrics.json:
+          cache: false

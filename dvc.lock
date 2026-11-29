@@ -1,0 +1,22 @@
+schema: '2.0'
+stages:
+  train:
+    cmd: python -m src.train
+    deps:
+    - path: data/creditcard.csv
+      hash: md5
+      md5: e90efcb83d69faf99fcab8b0255024de
+      size: 150828752
+    - path: src/data.py
+      hash: md5
+      md5: 04044828a029f4e6369d487552b5ae99
+      size: 337
+    - path: src/train.py
+      hash: md5
+      md5: d0e0f7b1de7b71e9bd50f5eb418b0ecb
+      size: 1282
+    outs:
+    - path: metrics.json
+      hash: md5
+      md5: 5c085f2910da0f3f1c363df90c12c00e
+      size: 85
