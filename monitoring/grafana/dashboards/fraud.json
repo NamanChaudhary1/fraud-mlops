@@ -1,0 +1,70 @@
+{
+  "title": "Fraud Scoring",
+  "uid": "fraud-scoring",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Requests per second (/predict)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{
+        "refId": "A",
+        "expr": "sum by (status) (rate(fraud_http_requests_total{path=\"/predict\"}[1m]))",
+        "legendFormat": "status {{status}}"
+      }]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "p95 latency (/predict)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [{
+        "refId": "A",
+        "expr": "histogram_quantile(0.95, sum by (le) (rate(fraud_http_request_seconds_bucket{path=\"/predict\"}[1m])))",
+        "legendFormat": "p95"
+      }]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Share of transactions flagged as fraud",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] },
+      "targets": [{
+        "refId": "A",
+        "expr": "sum(rate(fraud_predictions_total{outcome=\"fraud\"}[1m])) / sum(rate(fraud_predictions_total[1m]))",
+        "legendFormat": "fraud share"
+      }]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Fraud score: median and p90",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(fraud_score_bucket[1m])))",
+          "legendFormat": "median"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.9, sum by (le) (rate(fraud_score_bucket[1m])))",
+          "legendFormat": "p90"
+        }
+      ]
+    },
+    {
+      "id": 5, "type": "stat", "title": "Serving model version",
+      "gridPos": { "x": 0, "y": 16, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "options": { "textMode": "name", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{
+        "refId": "A",
+        "expr": "fraud_model_info",
+        "legendFormat": "v{{version}}",
+        "instant": true
+      }]
+    }
+  ]
+}
