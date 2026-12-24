@@ -1,177 +1,152 @@
 # Fraud Detection MLOps
 
-An end-to-end MLOps project built entirely on free tooling. It trains a fraud classifier on the public Kaggle credit-card dataset, and wraps it in the operational machinery a production model needs: data versioning, experiment tracking, a model registry, an automated promotion gate in CI, a containerised scoring API, a metrics dashboard, drift detection, and a gated retraining trigger.
+[![CI](https://github.com/NamanChaudhary1/fraud-mlops/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NamanChaudhary1/fraud-mlops/actions/workflows/ci.yml)
 
-The goal is the **operational loop**, not model accuracy. The model is deliberately a small XGBoost classifier so every stage stays free and reproducible.
+A credit card fraud classifier with versioned data, an automated model promotion gate, and a local scoring and monitoring stack. The project follows a transaction from a FastAPI request to a stored prediction, then checks recent traffic for changes in its feature distributions.
 
-> **Read this first:** the drift scenarios in this repo are *simulated* and the dataset is *static*, so the retraining loop is wired and tested but does not learn anything new. See [Known limitations](#known-limitations).
+**Production model v3 caught 58 of 75 frauds** in the final 56,962 transactions at the default threshold of 0.5. It flagged 65 transactions, including 7 false positives. The [serving check](scripts/check_serving.py) also confirmed that two live predictions matched offline inference using the exact version reported by the API.
+
+[Architecture](#architecture) · [Run locally](#run-locally) · [Live drift demo](#live-drift-demo) · [Training and release](#training-and-release) · [Experiments](#experiments)
 
 ## Architecture
-<img width="1422" height="1153" alt="Untitled Diagram drawio" src="https://github.com/user-attachments/assets/35a62b4a-bcb0-47e4-a764-a056a82938e2" />
 
+```mermaid
+flowchart TD
+    subgraph Cloud["GitHub Actions and DagsHub"]
+        CI["Pull request or push to main"] --> Tests["pytest"]
+        Tests --> Pull["DVC pull"]
+        Retrain["Manual or API retraining dispatch"] --> Pull
+        Data[("DagsHub DVC remote")] --> Pull
+        Pull --> Validate["Validate schema, values and class counts"]
+        Validate --> Train["XGBoost training and chronological evaluation"]
+        Train --> Registry[("MLflow runs and registered versions")]
+        Train --> Gate["Gate for this run ID and model version"]
+        Registry --> Gate
+        Gate --> Summary["GitHub Actions job summary"]
+        Gate -->|"Eligible main or retrain candidate"| Alias["production alias"]
+    end
 
-## MLOps coverage
+    subgraph Local["Local Docker Compose and host tools"]
+        Alias -->|"Resolve once at startup"| API["FastAPI loads exact model version"]
+        Client["Client or replay script"] -->|"POST /predict"| API
+        API -->|"Score, decision, transaction ID and version"| Client
+        API --> Store[("SQLite prediction log")]
+        API -->|"/metrics every 5 seconds"| Prom["Prometheus"]
+        Prom --> Grafana["Grafana Fraud Scoring dashboard"]
+        Client --> Ref["Replay reference sample"]
+        Ref --> PSI["Host PSI check"]
+        Store --> PSI
+        PSI -->|"Critical and explicit trigger"| Retrain
+    end
+```
 
-**18 of 29 planned components are built (62%).** 13 work as intended and 5 work with a known limitation. This is a component count, not a measure of quality, so treat the percentage as a rough guide.
+The API resolves the alias and loads that specific version at startup. After an alias change, restart the API to serve the new model. Grafana shows request rate, p95 latency, flagged share, score percentiles and model version. The separate PSI process reads the prediction log from the host.
 
-| Stage | Status | What exists |
-|---|---|---|
-| Data versioning | Done | DVC pointers in Git, data stored on a DagsHub remote |
-| Experiment tracking | Done | MLflow on DagsHub, every run logs params and metrics |
-| Model registry | Done | Versioned models with a `production` alias |
-| CI for ML | Done | Tests, then train, then an automated promotion gate |
-| Reproducible pipeline | Partial | One DVC stage (`train`); no ingest or validate stages yet |
-| Containerised serving | Done | FastAPI in Docker, loads `models:/fraud-model@production` |
-| System monitoring | Done | Prometheus metrics and a provisioned Grafana dashboard |
-| Model monitoring | Partial | PSI drift check plus Evidently reports, run on demand, not on live traffic |
-| Retraining trigger | Partial | Drift dispatches a retrain workflow; the gate decides promotion |
-| Data validation | Planned | Schema and range checks before training |
-| Feature store | Planned | Redis for online features |
-| Live traffic logging | Planned | The API does not yet log requests for the monitor |
-| Performance monitoring with delayed labels | Planned | Needs chargeback-style labels that arrive late |
-| Load testing | Planned | Locust against a latency target |
-| Kubernetes deployment | Planned | kind and Helm |
-| Alerting | Planned | Alertmanager or Slack |
+## Run locally
 
-## Results
-
-| Metric | Value | Notes |
-|---|---|---|
-| PR-AUC (CI-trained model) | 0.8171 | Time-based split, latest 20% as test |
-| PR-AUC (local laptop run) | 0.8058 | Same code, data and seed; cause not identified |
-| Recall at 80% precision | 0.7867 | |
-| Test-period frauds | 75 | Small, so differences under about 0.01 are noise |
-| Test frauds scored above 0.5 | 77% | Median fraud score 0.9999; the misses score near zero |
-| Serving fidelity | Verified | Offline and API scores for the same row match to 10 digits |
-| p95 latency | About 50 to 70 ms | From a sequential replay at about 20 req/s; not a load test |
-
-### Drift experiments
-
-The replay script sends transactions to the live API in three scenarios. "Drift" means `Amount` multiplied by 3 and `V14` shifted by +2.
-
-| Scenario | KS test (share of features flagged) | PSI (worst feature) |
-|---|---|---|
-| Clean (same period as reference) | 0.03 (1 of 29) | 0.01 |
-| Injected drift | 0.10 (`V14`, `V16`, `Amount`) | `V14` 4.15, `Amount` 0.47 |
-| Natural (later test period) | 0.97 (28 of 29) | 4 features above 0.25 |
-
-The KS test flagged almost everything in the natural scenario, which made it a poor alarm for this data: at thousands of rows it detects differences too small to matter. PSI measures the *size* of a shift instead, separated the scenarios cleanly, and is what the retrain trigger uses.
-
-## Design decisions
-
-- **Time-based split, not random.** The data is sorted by time and the last 20% is the test set. A random split leaks future patterns into training and inflates scores.
-- **PR-AUC and recall at fixed precision, not accuracy.** Fraud is about 0.17% of rows, so an always-"legit" model is 99.8% accurate. `scale_pos_weight` handles the imbalance.
-- **Registry aliases, not stages.** MLflow deprecated stages. The API loads `@production`, so promotion or rollback is moving an alias with no redeploy.
-- **A gate with three outcomes.** A candidate that beats the champion by at least 0.005 PR-AUC is promoted. One within 0.01 of it leaves the champion in place. One worse by more than 0.01 fails CI. A gate that failed on every non-improvement would be ignored. Both numbers are tied to the noisy 75-fraud test set.
-- **CI is the trainer of record.** Champion and candidate are always trained in the same environment, because local and CI scores differ.
-- **DagsHub for DVC remote and hosted MLflow.** One free account covers both, and CI can compare against the real production alias.
-- **Separate dependency files.** `requirements.txt` (train, CI), `requirements-serve.txt` (image) and `requirements-monitor.txt` (Evidently) keep the serving image small and isolate heavy dependencies.
-- **Log-spaced score histogram buckets.** The model's scores span 1e-5 to 1. Linear buckets made the dashboard's score panel show interpolation artifacts instead of data.
-
-## Quick start
-
-Prerequisites: Python 3.10+, Docker Desktop, Git, and free accounts on GitHub and DagsHub.
+Use Python 3.10, Docker Compose, and a DagsHub account with access to the dataset and MLflow registry. Run commands from the repository root in an activated virtual environment.
 
 ```bash
-git clone https://github.com/<your-username>/fraud-mlops.git
-cd fraud-mlops
-python -m venv .venv && source .venv/bin/activate   # Windows Git Bash: source .venv/Scripts/activate
-pip install -r requirements.txt
-
-# DVC remote credentials (stored locally, never committed)
-dvc remote modify origin --local auth basic
-dvc remote modify origin --local user <dagshub-username>
-dvc remote modify origin --local password <dagshub-token>
-dvc pull
-
-# Point MLflow at DagsHub (omit these to use a local SQLite registry instead)
-export MLFLOW_TRACKING_URI=https://dagshub.com/<dagshub-username>/fraud-mlops.mlflow
-export MLFLOW_TRACKING_USERNAME=<dagshub-username>
-export MLFLOW_TRACKING_PASSWORD=<dagshub-token>
-
-python -m src.train        # trains and registers a new model version
-python -m src.promote      # applies the gate; sets the production alias if it wins
+python -m pip install -r requirements.txt -r requirements-monitor.txt
 pytest
 ```
 
-### Run the serving and monitoring stack
+Create a gitignored `.env` file for Compose. Replace the placeholders with your DagsHub credentials.
 
-Create a `.env` file (it is gitignored) with the three `MLFLOW_*` variables above, then:
+```dotenv
+MLFLOW_TRACKING_URI=https://dagshub.com/NamanChaudhary1/fraud-mlops.mlflow
+MLFLOW_TRACKING_USERNAME=your_username
+MLFLOW_TRACKING_PASSWORD=your_token
+```
 
 ```bash
 docker compose up --build -d
+curl http://localhost:8000/health
 ```
 
-| Service | URL |
-|---|---|
-| API docs and tester | http://localhost:8000/docs |
-| Raw metrics | http://localhost:8000/metrics |
-| Prometheus targets | http://localhost:9090/targets |
-| Grafana (`admin` / `admin`, local only) | http://localhost:3000 |
+| Service | Address |
+| --- | --- |
+| FastAPI | [Interactive API docs](http://localhost:8000/docs) · [Metrics](http://localhost:8000/metrics) |
+| Prometheus | [Scrape targets](http://localhost:9090/targets) |
+| Grafana | [Fraud Scoring](http://localhost:3000/d/fraud-scoring) · Local login `admin` / `admin` |
 
-### Generate traffic and check for drift
+For replay and offline evaluation, configure the DVC remote locally and pull the CSV. The commands below use Bash. Export the three MLflow variables in the host shell as well when running the serving check.
 
 ```bash
-pip install -r requirements-monitor.txt
-python -m monitoring.replay --out monitoring/current_clean.csv
-python -m monitoring.replay --drift --out monitoring/current_drift.csv
-python -m monitoring.replay --source test --out monitoring/current_natural.csv
-
-python -m monitoring.psi_check                  # prints OK / WARN / CRITICAL per scenario
-python -m monitoring.drift_report clean         # writes monitoring/drift_clean.html
-python -m monitoring.psi_check drift --trigger  # dispatches the retrain workflow on CRITICAL
+dvc remote modify origin --local auth basic
+dvc remote modify origin --local user "$MLFLOW_TRACKING_USERNAME"
+dvc remote modify origin --local password "$MLFLOW_TRACKING_PASSWORD"
+dvc pull
+python -m scripts.check_serving
 ```
 
-The `--trigger` flag needs `GITHUB_REPO` (`user/fraud-mlops`) and `GH_DISPATCH_TOKEN` set. Use a fine-grained token limited to this repository with only *Actions: read and write*.
+The check reads the serving version from `/health`, evaluates that model on the holdout, and compares live and offline predictions for one legitimate and one fraudulent transaction. Set the same `THRESHOLD` in the shell and Compose if you override the default.
 
-## CI/CD
+## Live drift demo
 
-| Workflow | Trigger | What it does |
-|---|---|---|
-| `ci.yml` | Pull request | Tests, `dvc pull`, trains a candidate, runs the gate in dry-run mode |
-| `ci.yml` | Push to `main` | Same, then runs the gate for real and may move the `production` alias |
-| `retrain.yml` | Manual or API dispatch | Trains and runs the gate; started by the drift check on CRITICAL |
+Compose enables prediction logging in `monitoring/traffic/predictions.sqlite3`. Each successful request records its generated ID, timestamp, model version, score, decision and input features. The log retains the latest 10,000 predictions across restarts. Use synthetic or public data for this demo.
 
-Required GitHub secrets: `DAGSHUB_USER`, `DAGSHUB_TOKEN`. Drift can start a retrain but can never promote a model by itself; promotion always goes through the gate.
+The replay script creates a fixed reference of 5,000 training rows. Run these commands in order to compare two windows of 500 actual API requests.
 
-## Repository layout
-
-```
-src/            data.py (shared split), train.py, promote.py (gate), app.py (API)
-monitoring/     replay.py, psi_check.py, drift_report.py, prometheus.yml, grafana/
-tests/          unit tests
-.github/workflows/   ci.yml, retrain.yml
-dvc.yaml        pipeline definition
-Dockerfile, docker-compose.yml
-docs/           architecture.drawio, architecture.png
+```bash
+python -m monitoring.replay --n 500 --out monitoring/current_clean.csv
+python -m monitoring.psi_check --live --window 500
+python -m monitoring.replay --n 500 --drift --out monitoring/current_drift.csv
+python -m monitoring.psi_check --live --window 500
 ```
 
-## Known limitations
+| Observed window | Largest PSI | Result |
+| --- | ---: | --- |
+| Clean training-period replay | V20 · 0.04 | OK |
+| Amount tripled and V14 increased by 2 | V14 · 4.38 | CRITICAL |
 
-These are real, and they matter more than the green boxes.
+The live check selects the latest model version and uses up to 2,000 of its newest predictions by default. It requires at least 500. PSI compares V1–V28 and Amount against reference quantiles. A score over 0.25 raises a warning and a score over 1.0 is critical. These are demo thresholds. Exit codes are 0 for OK or WARN, 1 for insufficient data and 2 for critical drift.
 
-- **The retraining loop does not learn.** The dataset never changes, so a drift-triggered retrain reproduces the same model and the gate correctly keeps the champion. Closing this needs a data source that grows and delayed labels.
-- **Drift is simulated.** The "drift" scenarios are injected by the replay script. The "natural" scenario compares two real periods of the same file, which is a historical shift, not production drift.
-- **The test set is tiny.** 75 frauds means the gate catches large regressions only.
-- **The PSI CRITICAL cutoff of 1.0 is arbitrary.** It was chosen between two observed cases and has not been validated against model performance. The WARN cutoff of 0.25 is a common rule of thumb.
-- **The 0.5 decision threshold is a placeholder.** It should be chosen to hit a target precision on held-out data and logged with the model.
-- **Local and CI scores differ** (0.8058 vs 0.8171) and the cause was not identified.
-- **The latency numbers are not a load test.** The replay is sequential and caps out near 20 req/s.
-- **The Grafana score panel is a proxy.** It shows the score distribution, not feature drift. PSI is not on the dashboard and reads replay files, not live traffic.
-- **No data validation step.** A malformed CSV would flow straight into training.
-- **Local-only security shortcuts.** Grafana uses `admin`/`admin`, and the Compose file uses `latest` image tags. Pin versions and change credentials before deploying anywhere.
-- **The registry accumulates unpromoted candidates** from every PR run.
+Run `python -m monitoring.psi_check --live --watch 60` to check once per minute. The watcher reports to the terminal. For a one-time dispatch, set `GITHUB_REPO` to `NamanChaudhary1/fraud-mlops` and `GH_DISPATCH_TOKEN` to a repository token with Actions read/write access, then run `python -m monitoring.psi_check --live --trigger`. Only a critical result triggers retraining.
 
-## Roadmap
+For historical replay, use `python -m monitoring.replay --source test --out monitoring/current_natural.csv`. Run `python -m monitoring.psi_check` for all three saved scenarios or `python -m monitoring.drift_report natural` for an Evidently HTML report.
 
-1. Log real API requests and predictions, and run the drift check on a schedule against that log.
-2. Add unit tests for the promotion gate and the API (the gate currently runs at import time and needs a small refactor to be testable).
-3. Split the DVC pipeline into ingest, validate, train and evaluate stages.
-4. Choose the decision threshold on held-out data and store it with the model.
-5. Add Locust load tests and Prometheus alert rules.
-6. Deploy to a local Kubernetes cluster with Helm.
-7. Feed in time-windowed data with delayed labels so retraining has something to learn from.
+## Training and release
 
-## Tech stack
+The [DVC pipeline](dvc.yaml) runs validation before training. The [data loader](src/data.py) sorts by transaction time and reserves the latest 20% for evaluation. The training period contains 417 frauds in 227,845 transactions. XGBoost weights positive examples using the training class ratio.
 
-Python, XGBoost, scikit-learn, MLflow, DVC, DagsHub, FastAPI, Docker and Docker Compose, GitHub Actions, Prometheus, Grafana, Evidently, pytest.
+To run an isolated experiment, use a shell without remote MLflow credentials. Training defaults to a local SQLite registry. Each training run prints its run ID and registered version.
+
+```bash
+dvc repro
+python -m src.promote --version "$VERSION" --run-id "$RUN_ID" --dry-run
+```
+
+Set `VERSION` and `RUN_ID` from the training output. Remove `--dry-run` to apply the decision to the configured registry. A first release initializes the alias.
+
+| Trigger | Behavior |
+| --- | --- |
+| Pull request | Tests, data pull, validation, training and dry-run gate |
+| Push to main | Same checks with a production gate |
+| Retraining dispatch | Data pull, validation, training and production gate |
+
+Both workflows require `DAGSHUB_USER` and `DAGSHUB_TOKEN` in GitHub Actions. Production jobs share a concurrency group. The gate checks that the candidate belongs to the supplied run, then compares average precision against the current champion.
+
+- Promote an improvement of at least 0.005.
+- Keep the champion for smaller improvements or a drop of at most 0.01.
+- Fail the job on a larger regression.
+
+The job summary records both scores, the decision and the resulting production version. [CI run #9](https://github.com/NamanChaudhary1/fraud-mlops/actions/runs/51638139249) demonstrates validation and training. [Retraining run #1](https://github.com/NamanChaudhary1/fraud-mlops/actions/runs/46294212142) shows a dispatch after injected drift. Both runs predate the job summary.
+
+## Experiments
+
+The registry metric `pr_auc` is scikit-learn average precision. Recall at 80% precision is the best recall across thresholds that achieve at least 80% precision. The API uses a fixed threshold of 0.5 by default.
+
+| Model | Average precision | Recall at ≥80% precision | Precision at 0.5 | Recall at 0.5 |
+| --- | ---: | ---: | ---: | ---: |
+| DagsHub production v3 | 0.8171 | 78.7% | 89.2% | 77.3% |
+| Local Windows baseline | 0.8058 | 78.7% | 87.5% | 74.7% |
+
+The same training settings produced different scores across environments. The cause is unresolved. Version 4 matched v3's registered average precision. A new candidate needs at least 0.822126 to clear the current gate. A shallower candidate with reduced class weighting and feature sampling reached 0.8234 on Windows and 0.8132 in the Linux container. Production stays on v3.
+
+## Limits and next steps
+
+- **Static data.** Retraining uses the same DVC snapshot. A future replay can reveal labels later and join them to transaction IDs to measure precision and recall by model version.
+- **Small holdout.** One additional fraud changes recall by 1.33 percentage points. Use fresh labeled periods for future model comparisons and select the threshold on a separate validation window.
+- **Local monitoring.** PSI measures input shifts. Delayed labels are needed to measure changes in fraud detection performance. The SQLite log is bounded and the watcher runs on demand.
+- **Deployment.** Add Locust load tests, alert rules and a Helm deployment on kind. A transaction-history feature store would require customer identifiers, which the [credit card dataset](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) lacks.
