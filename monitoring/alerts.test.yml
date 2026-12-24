@@ -1,0 +1,78 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 5s
+tests:
+  - interval: 5s
+    input_series:
+      - series: 'up{job="fraud-api",instance="api:8000"}'
+        values: '0+0x6 1+0x3'
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: FraudApiUnavailable
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: FraudApiUnavailable
+        exp_alerts:
+          - exp_labels: {job: fraud-api, instance: 'api:8000', severity: critical}
+            exp_annotations: {summary: 'Fraud API scrape failed for 30 seconds'}
+      - eval_time: 35s
+        alertname: FraudApiUnavailable
+        exp_alerts: []
+
+  - interval: 5s
+    input_series:
+      - series: 'fraud_model_recall{job="fraud-api",instance="api:8000",version="3"}'
+        values: '0.65+0x12 0.75'
+      - series: 'fraud_confirmed_frauds{job="fraud-api",instance="api:8000",version="3"}'
+        values: '20+0x13'
+      - series: 'fraud_model_recall{job="fraud-api",instance="api:8000",version="4"}'
+        values: '0.5+0x13'
+      - series: 'fraud_confirmed_frauds{job="fraud-api",instance="api:8000",version="4"}'
+        values: '6+0x13'
+      - series: 'fraud_model_precision{job="fraud-api",instance="api:8000",version="4"}'
+        values: '0.7+0x12 0.8'
+      - series: 'fraud_labeled_flags{job="fraud-api",instance="api:8000",version="4"}'
+        values: '20+0x13'
+    alert_rule_test:
+      - eval_time: 55s
+        alertname: LowFraudRecall
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: LowFraudRecall
+        exp_alerts:
+          - exp_labels: {job: fraud-api, instance: 'api:8000', version: '3', severity: warning}
+            exp_annotations: {summary: 'Recall below 75% for model v3'}
+      - eval_time: 1m
+        alertname: LowFraudPrecision
+        exp_alerts:
+          - exp_labels: {job: fraud-api, instance: 'api:8000', version: '4', severity: warning}
+            exp_annotations: {summary: 'Precision below 80% for model v4'}
+      - eval_time: 65s
+        alertname: LowFraudRecall
+        exp_alerts: []
+      - eval_time: 65s
+        alertname: LowFraudPrecision
+        exp_alerts: []
+
+  - interval: 5s
+    input_series:
+      - series: 'fraud_http_request_seconds_bucket{job="fraud-api",instance="api:8000",path="/predict",le="0.25"}'
+        values: '0+0x30'
+      - series: 'fraud_http_request_seconds_bucket{job="fraud-api",instance="api:8000",path="/predict",le="0.5"}'
+        values: '0+5x20 100+0x10'
+      - series: 'fraud_http_request_seconds_bucket{job="fraud-api",instance="api:8000",path="/predict",le="+Inf"}'
+        values: '0+5x20 100+0x10'
+      - series: 'fraud_http_request_seconds_count{job="fraud-api",instance="api:8000",path="/predict"}'
+        values: '0+5x20 100+0x10'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: HighPredictionLatency
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: HighPredictionLatency
+        exp_alerts:
+          - exp_labels: {instance: 'api:8000', severity: warning}
+            exp_annotations: {summary: 'Prediction p95 exceeded 250 ms on api:8000'}
+      - eval_time: 150s
+        alertname: HighPredictionLatency
+        exp_alerts: []

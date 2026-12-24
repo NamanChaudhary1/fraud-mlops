@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from src.promote import gate
+from src.promote import gate, verify_release
 
 
 @pytest.fixture
@@ -43,3 +43,29 @@ def test_registry_error_stops_promotion(registry):
     with pytest.raises(RuntimeError):
         gate(registry, 4, "run-4")
     registry.set_registered_model_alias.assert_not_called()
+
+
+def test_release_rejects_changed_training_inputs(registry, monkeypatch):
+    run = registry.get_run("run-4")
+    run.info = SimpleNamespace(status="FINISHED")
+    run.data.tags = {"training_fingerprint": "old"}
+    registry.get_run.side_effect = None
+    registry.get_run.return_value = run
+    monkeypatch.setattr("src.promote.training_fingerprint", lambda: "new")
+    with pytest.raises(ValueError, match="different code or data"):
+        gate(registry, 4, "run-4", verify=True)
+    registry.set_registered_model_alias.assert_not_called()
+
+
+def test_release_rejects_inconsistent_score(registry, monkeypatch):
+    run = registry.get_run("run-4")
+    run.info = SimpleNamespace(status="FINISHED")
+    run.data.tags = {"training_fingerprint": "same"}
+    registry.get_run.side_effect = None
+    registry.get_run.return_value = run
+    monkeypatch.setattr("src.promote.training_fingerprint", lambda: "same")
+    monkeypatch.setattr("src.promote.load_split", lambda **kw: (None, None, [], []))
+    monkeypatch.setattr("src.promote.mlflow.xgboost.load_model", lambda uri: object())
+    monkeypatch.setattr("src.promote.evaluate", lambda *args: {"pr_auc": 0.7})
+    with pytest.raises(ValueError, match="Recomputed pr_auc"):
+        verify_release(registry, registry.get_model_version("fraud-model", 4))

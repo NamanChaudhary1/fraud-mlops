@@ -7,14 +7,22 @@ stages:
       hash: md5
       md5: e90efcb83d69faf99fcab8b0255024de
       size: 150828752
+    - path: requirements.txt
+      hash: md5
+      md5: 68d35f82dd21ce255c6a825b5389327d
+      size: 176
     - path: src/data.py
       hash: md5
-      md5: 1420982654299c7cb72731bcfffb9887
-      size: 703
+      md5: 436d25e4ec15f617fa2b953c469b57df
+      size: 718
+    - path: src/model.py
+      hash: md5
+      md5: c3577842e80566a37fb5361b3412d754
+      size: 1525
     - path: src/train.py
       hash: md5
-      md5: 8585533d05f51bed7d2ad7cf971794b2
-      size: 1785
+      md5: 40010e285f9496a9349a021107f694e2
+      size: 1829
     - path: src/validate.py
       hash: md5
       md5: ad586e4724292ab7b855c7518794a8d3
@@ -26,8 +34,8 @@ stages:
     outs:
     - path: metrics.json
       hash: md5
-      md5: 5c085f2910da0f3f1c363df90c12c00e
-      size: 85
+      md5: ffbd510f4b958d1367ea1fd742f0d316
+      size: 72
   validate:
     cmd: python -m src.validate
     deps:
@@ -37,8 +45,8 @@ stages:
       size: 150828752
     - path: src/data.py
       hash: md5
-      md5: 1420982654299c7cb72731bcfffb9887
-      size: 703
+      md5: 436d25e4ec15f617fa2b953c469b57df
+      size: 718
     - path: src/validate.py
       hash: md5
       md5: ad586e4724292ab7b855c7518794a8d3

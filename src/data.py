@@ -6,7 +6,7 @@ def load_split(path="data/creditcard.csv", test_frac=0.2, *, validate=False):
         from src.validate import validate_transactions
 
         validate_transactions(df)
-    df = df.sort_values("Time")
+    df = df.sort_values("Time", kind="stable")
     cut = int(len(df) * (1 - test_frac))
     train, test = df.iloc[:cut], df.iloc[cut:]
     if validate:

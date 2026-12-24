@@ -47,6 +47,7 @@ def test_metrics_are_grouped_by_serving_version(database):
     assert metrics["fraud_model_recall"] == {"3": 0.5, "4": 0}
     assert metrics["fraud_labeled_transactions"] == {"3": 3, "4": 1, "5": 1}
     assert metrics["fraud_confirmed_frauds"] == {"3": 2, "4": 1, "5": 0}
+    assert metrics["fraud_labeled_flags"] == {"3": 2, "4": 0, "5": 1}
 
 
 def test_expired_predictions_lose_labels(database):

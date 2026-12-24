@@ -88,7 +88,7 @@ def health():
 @app.post("/predict")
 def predict(tx: Transaction):
     features = tx.model_dump()
-    row = pd.DataFrame([features], columns=FIELDS)
+    row = pd.DataFrame([features], columns=state["model"].feature_names_in_)
     proba = float(state["model"].predict_proba(row)[:, 1][0])
     is_fraud = proba >= THRESHOLD
     transaction_id = str(uuid4())

@@ -12,6 +12,8 @@ stages:
     cmd: python -m src.train
     deps:
       - src/train.py
+      - src/model.py
+      - requirements.txt
       - validation.json
       - src/validate.py
       - src/data.py

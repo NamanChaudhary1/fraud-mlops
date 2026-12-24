@@ -22,6 +22,17 @@ def test_split_sizes_and_no_label_leak(tmp_path):
     assert "Class" not in X_tr.columns and "Class" not in X_te.columns
 
 
+def test_equal_timestamps_preserve_source_order(tmp_path):
+    path = tmp_path / "ties.csv"
+    pd.DataFrame({
+        "Time": [1] * 50 + [0] * 50,
+        "V1": range(100),
+        "Class": [0, 1] * 50,
+    }).to_csv(path, index=False)
+    train, _, test, _ = load_split(path)
+    assert list(train.V1) + list(test.V1) == list(range(50, 100)) + list(range(50))
+
+
 @pytest.fixture
 def transactions():
     features = {f"V{i}": [0.0] * 10 for i in range(1, 29)}

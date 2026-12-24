@@ -18,7 +18,7 @@ def main():
     model = mlflow.xgboost.load_model(f"models:/fraud-model/{version}")
 
     _, _, features, labels = load_split()
-    scores = model.predict_proba(features)[:, 1]
+    scores = model.predict_proba(features[model.feature_names_in_])[:, 1]
     threshold = float(os.getenv("THRESHOLD", "0.5"))
     predictions = scores >= threshold
     print(f"Model v{version}, holdout average precision {average_precision_score(labels, scores):.6f}")

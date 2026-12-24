@@ -4,7 +4,7 @@
 
 A credit card fraud classifier with versioned data, an automated model promotion gate, and a local scoring and monitoring stack. The project follows a transaction from a FastAPI request to a stored prediction, then checks recent traffic for changes in its feature distributions.
 
-**Production model v3 caught 58 of 75 frauds** in the final 56,962 transactions at the default threshold of 0.5. It flagged 65 transactions, including 7 false positives. The [serving check](scripts/check_serving.py) also confirmed that two live predictions matched offline inference using the exact version reported by the API.
+**Model v10 reached 0.8239 average precision** on the final 56,962 transactions, up from 0.8171 for v3. At the default threshold of 0.5, v10 caught 57 of 75 frauds and flagged 11 legitimate transactions. The [serving check](scripts/check_serving.py) compares the active API version with offline inference.
 
 [Architecture](#architecture) · [Run locally](#run-locally) · [Live drift demo](#live-drift-demo) · [Delayed labels](#delayed-labels) · [Training and release](#training-and-release) · [Experiments](#experiments)
 
@@ -14,11 +14,14 @@ A credit card fraud classifier with versioned data, an automated model promotion
 flowchart TD
     subgraph Cloud["GitHub Actions and DagsHub"]
         CI["Pull request or push to main"] --> Tests["pytest"]
-        Tests --> Pull["DVC pull"]
+        Tests -->|"Model inputs or release changed"| Pull["DVC pull"]
         Retrain["Manual or API retraining dispatch"] --> Pull
         Data[("DagsHub DVC remote")] --> Pull
         Pull --> Validate["Validate schema, values and class counts"]
-        Validate --> Train["XGBoost training and chronological evaluation"]
+        Validate -->|"Training inputs changed"| Train["XGBoost training and chronological evaluation"]
+        Validate -->|"Pinned release"| Verify["Verify run, inputs and holdout metrics"]
+        Registry --> Verify
+        Verify --> Gate
         Train --> Registry[("MLflow runs and registered versions")]
         Train --> Gate["Gate for this run ID and model version"]
         Registry --> Gate
@@ -37,6 +40,7 @@ flowchart TD
         Store -->|"Labeled outcomes by version"| API
         API -->|"/metrics every 5 seconds"| Prom["Prometheus"]
         Prom --> Grafana["Grafana Fraud Scoring dashboard"]
+        Prom -->|"Firing alerts"| Alertmanager["Local Alertmanager"]
         Client --> Ref["Replay reference sample"]
         Ref --> PSI["Host PSI check"]
         Store --> PSI
@@ -72,6 +76,7 @@ curl http://localhost:8000/health
 | --- | --- |
 | FastAPI | [Interactive API docs](http://localhost:8000/docs) · [Metrics](http://localhost:8000/metrics) |
 | Prometheus | [Scrape targets](http://localhost:9090/targets) |
+| Alertmanager | [Active alerts](http://localhost:9093/#/alerts) · [Prometheus rule states](http://localhost:9090/alerts) |
 | Grafana | [Fraud Scoring](http://localhost:3000/d/fraud-scoring) · Local login `admin` / `admin` |
 
 For replay and offline evaluation, configure the DVC remote locally and pull the CSV. The commands below use Bash. Export the three MLflow variables in the host shell as well when running the serving check.
@@ -128,9 +133,28 @@ Open the [Fraud Scoring dashboard](http://localhost:3000/d/fraud-scoring). Prome
 
 A missing denominator leaves the corresponding rate blank. In a local replay of this 1,000-row window, v3 flagged four transactions and all four were frauds. It missed two of the six confirmed frauds, giving 100% precision and 66.7% recall. This short replay demonstrates the reporting pipeline. Use the full holdout for model comparisons.
 
+## Local alerts
+
+Prometheus evaluates the [alert rules](monitoring/alerts.yml) every five seconds and sends firing alerts to [Alertmanager](http://localhost:9093/#/alerts). The [local receiver](monitoring/alertmanager.yml) displays alerts in the UI. External notifications require a configured destination.
+
+| Alert | Condition | Duration |
+| --- | --- | --- |
+| API unavailable | Failed metrics scrapes | 30 seconds |
+| High prediction latency | One-minute p95 above 250 ms with at least 20 requests | 1 minute |
+| Low recall | Below 75% with at least 20 confirmed frauds for the version | 1 minute |
+| Low precision | Below 80% with at least 20 labeled fraud predictions for the version | 1 minute |
+
+The thresholds are demo settings. The two model alerts use the same retained, labeled predictions as Grafana. The 1,000-row example has six confirmed frauds and four flags, so both model alerts stay inactive.
+
+To verify firing and recovery with synthetic samples, run the [rule tests](monitoring/alerts.test.yml) from the repository root.
+
+```bash
+docker run --rm -v "${PWD}/monitoring/alerts.yml:/rules/alerts.yml:ro" -v "${PWD}/monitoring/alerts.test.yml:/rules/alerts.test.yml:ro" --entrypoint /bin/promtool prom/prometheus:latest test rules /rules/alerts.test.yml
+```
+
 ## Training and release
 
-The [DVC pipeline](dvc.yaml) runs validation before training. The [data loader](src/data.py) sorts by transaction time and reserves the latest 20% for evaluation. The training period contains 417 frauds in 227,845 transactions. XGBoost weights positive examples using the training class ratio.
+The [DVC pipeline](dvc.yaml) runs validation before training. The [data loader](src/data.py) uses a stable time sort, preserving source order for tied timestamps, and reserves the latest 20% for evaluation. The training period contains 417 frauds in 227,845 transactions. The [model](src/model.py) uses 28 anonymized features and Amount. Time determines the split. The API selects the columns expected by the loaded version, including Time for older models.
 
 To run an isolated experiment, use a shell without remote MLflow credentials. Training defaults to a local SQLite registry. Each training run prints its run ID and registered version.
 
@@ -139,12 +163,24 @@ dvc repro
 python -m src.promote --version "$VERSION" --run-id "$RUN_ID" --dry-run
 ```
 
-Set `VERSION` and `RUN_ID` from the training output. Remove `--dry-run` to apply the decision to the configured registry. A first release initializes the alias.
+Set `VERSION` and `RUN_ID` from the training output. Use `dvc repro --force train` for a fresh run when DVC reports that the pipeline is current. Remove `--dry-run` to apply the decision to the configured registry. A first release initializes the alias.
+
+To propose an exact artifact, configure the shared MLflow registry and run the following commands. On Windows, set `PYTHONIOENCODING=utf-8` before running MLflow so its console links print correctly.
+
+```bash
+python -m src.train --release
+python -m src.promote --release model-release.json --dry-run
+```
+
+Commit the [release manifest](model-release.json) with the corresponding training inputs. CI downloads that exact version, checks its run ID and the SHA-256 fingerprint of the data, training code and requirements, then recomputes both holdout metrics. Any mismatch blocks the release.
 
 | Trigger | Behavior |
 | --- | --- |
-| Pull request | Tests, data pull, validation, training and dry-run gate |
-| Push to main | Same checks with a production gate |
+| Every pull request or push to main | Python tests and Prometheus rule tests |
+| Model inputs changed | Pull data, validate and train a candidate |
+| Release manifest changed | Pull data, validate and verify the pinned artifact |
+| Model check on a pull request | Dry-run gate |
+| Model check on main | Production gate |
 | Retraining dispatch | Data pull, validation, training and production gate |
 
 Both workflows require `DAGSHUB_USER` and `DAGSHUB_TOKEN` in GitHub Actions. Production jobs share a concurrency group. The gate checks that the candidate belongs to the supplied run, then compares average precision against the current champion.
@@ -153,7 +189,7 @@ Both workflows require `DAGSHUB_USER` and `DAGSHUB_TOKEN` in GitHub Actions. Pro
 - Keep the champion for smaller improvements or a drop of at most 0.01.
 - Fail the job on a larger regression.
 
-The job summary records both scores, the decision and the resulting production version. [CI run #9](https://github.com/NamanChaudhary1/fraud-mlops/actions/runs/51638139249) demonstrates validation and training. [Retraining run #1](https://github.com/NamanChaudhary1/fraud-mlops/actions/runs/46294212142) shows a dispatch after injected drift. Both runs predate the job summary.
+The job summary records both scores, the decision and the resulting production version. [CI run #11](https://github.com/NamanChaudhary1/fraud-mlops/actions/runs/51643784328) shows a blocked regression. [Retraining run #1](https://github.com/NamanChaudhary1/fraud-mlops/actions/runs/46294212142) shows a dispatch after injected drift.
 
 ## Experiments
 
@@ -161,14 +197,19 @@ The registry metric `pr_auc` is scikit-learn average precision. Recall at 80% pr
 
 | Model | Average precision | Recall at ≥80% precision | Precision at 0.5 | Recall at 0.5 |
 | --- | ---: | ---: | ---: | ---: |
-| DagsHub production v3 | 0.8171 | 78.7% | 89.2% | 77.3% |
-| Local Windows baseline | 0.8058 | 78.7% | 87.5% | 74.7% |
+| v3 | 0.8171 | 78.7% | 89.2% | 77.3% |
+| v8 and v9 | 0.8058 | 78.7% | 87.5% | 74.7% |
+| v10 | 0.8239 | 80.0% | 83.8% | 76.0% |
 
-The same training settings produced different scores across environments. The cause is unresolved. Version 4 matched v3's registered average precision. A new candidate needs at least 0.822126 to clear the current gate. A shallower candidate with reduced class weighting and feature sampling reached 0.8234 on Windows and 0.8132 in the Linux container. Production stays on v3.
+**Why the score repeated.** The earlier workflow retrained on every push. Versions 8 and 9 used the same data, model settings and seed. Their 0.0113 drop from v3 exceeded the regression tolerance. With 160,215 repeated timestamp entries, changing the ordering of tied rows also changed the fitted model. Stable sorting removes that source of variation.
+
+**Candidate selection.** Three expanding training windows used the next 20% of the training period for validation, starting with the earliest 40%. Mean validation average precision rose from 0.7643 for the baseline to 0.7920 for v10. The selected model uses depth 4, positive weight 30, half the features per tree, minimum child weight 3 and 512 histogram bins.
+
+**Artifact verification.** Training that configuration independently on Linux gave 0.8058. Scoring the Windows-trained artifact on Linux reproduced 0.823897 exactly. The remaining training variation is unresolved. The pinned version clears the 0.822126 target against v3. At 0.5 it catches one fewer fraud and produces four additional false positives. A fresh labeled period is needed to assess whether the ranking improvement generalizes.
 
 ## Limits and next steps
 
 - **Static data.** Retraining uses the same DVC snapshot. The delayed-label demo simulates feedback using historical labels.
 - **Small holdout.** One additional fraud changes recall by 1.33 percentage points. Use fresh labeled periods for future model comparisons and select the threshold on a separate validation window.
 - **Local monitoring.** PSI measures input shifts. Delayed labels are needed to measure changes in fraud detection performance. The SQLite log is bounded and the watcher runs on demand.
-- **Deployment.** Add Locust load tests, alert rules and a Helm deployment on kind. A transaction-history feature store would require customer identifiers, which the [credit card dataset](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) lacks.
+- **Deployment.** Add Locust load tests and a Helm deployment on kind. A transaction-history feature store would require customer identifiers, which the [credit card dataset](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) lacks.

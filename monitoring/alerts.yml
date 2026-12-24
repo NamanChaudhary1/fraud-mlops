@@ -1,0 +1,45 @@
+groups:
+  - name: fraud-scoring
+    rules:
+      - alert: FraudApiUnavailable
+        expr: up{job="fraud-api"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Fraud API scrape failed for 30 seconds"
+
+      - alert: HighPredictionLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le, instance) (
+            rate(fraud_http_request_seconds_bucket{job="fraud-api",path="/predict"}[1m])
+          )) > 0.25
+          and on (instance)
+          increase(fraud_http_request_seconds_count{job="fraud-api",path="/predict"}[1m]) >= 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prediction p95 exceeded 250 ms on {{ $labels.instance }}"
+
+      - alert: LowFraudRecall
+        expr: |
+          fraud_model_recall{job="fraud-api"} < 0.75
+          and on (instance, version)
+          fraud_confirmed_frauds{job="fraud-api"} >= 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Recall below 75% for model v{{ $labels.version }}"
+
+      - alert: LowFraudPrecision
+        expr: |
+          fraud_model_precision{job="fraud-api"} < 0.80
+          and on (instance, version)
+          fraud_labeled_flags{job="fraud-api"} >= 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Precision below 80% for model v{{ $labels.version }}"

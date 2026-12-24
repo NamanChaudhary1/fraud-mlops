@@ -1,4 +1,4 @@
 {
-  "pr_auc": 0.8058198980417165,
-  "recall_at_precision_80": 0.7866666666666666
+  "pr_auc": 0.8238974702978137,
+  "recall_at_precision_80": 0.8
 }
