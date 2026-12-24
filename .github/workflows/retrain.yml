@@ -9,13 +9,18 @@ on:
 
 jobs:
   retrain:
+    concurrency:
+      group: fraud-model-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     env:
       MLFLOW_TRACKING_URI: https://dagshub.com/NamanChaudhary1/fraud-mlops.mlflow
       MLFLOW_TRACKING_USERNAME: ${{ secrets.DAGSHUB_USER }}
       MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
     steps:
-      - run: echo "Retrain reason - ${{ inputs.reason }}"
+      - env:
+          REASON: ${{ inputs.reason }}
+        run: echo "Retrain reason - $REASON"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -30,5 +35,6 @@ jobs:
           dvc pull
       - name: Validate training data
         run: python -m src.validate
-      - run: python -m src.train
-      - run: python -m src.promote
+      - id: train
+        run: python -m src.train
+      - run: python -m src.promote --version "${{ steps.train.outputs.version }}" --run-id "${{ steps.train.outputs.run_id }}"

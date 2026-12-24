@@ -7,6 +7,9 @@ on:
 
 jobs:
   test-and-gate:
+    concurrency:
+      group: fraud-model-${{ github.event_name == 'push' && 'production' || github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     env:
       MLFLOW_TRACKING_URI: https://dagshub.com/NamanChaudhary1/fraud-mlops.mlflow
@@ -32,12 +35,13 @@ jobs:
         run: python -m src.validate
 
       - name: Train candidate
+        id: train
         run: python -m src.train
 
       - name: Gate (pull requests, no promotion)
         if: github.event_name == 'pull_request'
-        run: python -m src.promote --dry-run
+        run: python -m src.promote --version "${{ steps.train.outputs.version }}" --run-id "${{ steps.train.outputs.run_id }}" --dry-run
 
       - name: Promote (merge to main)
         if: github.event_name == 'push'
-        run: python -m src.promote
+        run: python -m src.promote --version "${{ steps.train.outputs.version }}" --run-id "${{ steps.train.outputs.run_id }}"

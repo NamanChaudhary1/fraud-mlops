@@ -1,50 +1,67 @@
+import argparse
+import math
 import os
-import sys
 
 import mlflow
 from mlflow import MlflowClient
 
-mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db"))
-
 NAME, ALIAS, METRIC = "fraud-model", "production", "pr_auc"
-MIN_DELTA = 0.005      # improvement needed to replace the champion
-REGRESSION_TOL = 0.01  # drop allowed before we call it a regression
-DRY_RUN = "--dry-run" in sys.argv
-
-client = MlflowClient()
-versions = client.search_model_versions(f"name='{NAME}'")
-candidate = max(versions, key=lambda v: int(v.version))
-cand_score = client.get_run(candidate.run_id).data.metrics[METRIC]
+MIN_DELTA = 0.005
+REGRESSION_TOL = 0.01
 
 
-def promote(reason):
-    if DRY_RUN:
-        print(f"[dry-run] Would promote v{candidate.version}: {reason}")
+def score(client, version):
+    value = client.get_run(version.run_id).data.metrics[METRIC]
+    if not math.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(f"Invalid {METRIC} for v{version.version}")
+    return value
+
+
+def gate(client, version, run_id, dry_run=False):
+    candidate = client.get_model_version(NAME, version)
+    if candidate.run_id != run_id:
+        raise ValueError("Candidate version does not belong to the requested run")
+    candidate_score = score(client, candidate)
+    champion_version = client.get_registered_model(NAME).aliases.get(ALIAS)
+    champion_score = None
+    if champion_version is not None:
+        champion = client.get_model_version(NAME, champion_version)
+        champion_score = score(client, champion)
+
+    if champion_score is None or candidate_score >= champion_score + MIN_DELTA:
+        decision = "Would promote" if dry_run else "Promoted"
+        if not dry_run:
+            client.set_registered_model_alias(NAME, ALIAS, candidate.version)
+    elif candidate_score < champion_score - REGRESSION_TOL:
+        decision = "Blocked regression"
     else:
-        client.set_registered_model_alias(NAME, ALIAS, candidate.version)
-        print(f"Promoted v{candidate.version}: {reason}")
+        decision = "Kept champion"
+
+    previous = f"v{champion_version} ({champion_score:.6f})" if champion_score is not None else "None"
+    production = client.get_registered_model(NAME).aliases.get(ALIAS)
+    summary = (
+        f"## Model gate{' (dry run)' if dry_run else ''}\n\n"
+        f"- Candidate v{candidate.version} ({candidate_score:.6f}), run `{run_id}`\n"
+        f"- Previous production {previous}\n"
+        f"- Decision **{decision}**\n"
+        f"- Production after check {f'v{production}' if production is not None else 'None'}\n"
+    )
+    print(summary)
+    if path := os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(path, "a") as stream:
+            stream.write(summary)
+    return int(decision == "Blocked regression")
 
 
-try:
-    champion = client.get_model_version_by_alias(NAME, ALIAS)
-except Exception:
-    champion = None
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", required=True, type=int)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db"))
+    return gate(MlflowClient(), args.version, args.run_id, args.dry_run)
 
-if champion is None:
-    promote(f"no champion yet ({cand_score:.4f})")
-    sys.exit(0)
 
-if champion.version == candidate.version:
-    print(f"v{candidate.version} is already production. Nothing to do.")
-    sys.exit(0)
-
-champ_score = client.get_run(champion.run_id).data.metrics[METRIC]
-msg = f"candidate {cand_score:.4f} vs champion {champ_score:.4f}"
-
-if cand_score >= champ_score + MIN_DELTA:
-    promote(msg)
-elif cand_score >= champ_score - REGRESSION_TOL:
-    print(f"No meaningful change, champion stays. {msg}")
-else:
-    print(f"REGRESSION, blocking. {msg}")
-    sys.exit(1)
+if __name__ == "__main__":
+    raise SystemExit(main())

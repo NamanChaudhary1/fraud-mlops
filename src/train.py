@@ -36,7 +36,14 @@ with mlflow.start_run():
 
     mlflow.log_params(params)
     mlflow.log_metrics(metrics)
-    mlflow.xgboost.log_model(model, "model", registered_model_name="fraud-model")
+    info = mlflow.xgboost.log_model(model, name="model", registered_model_name="fraud-model")
+    if info.registered_model_version is None:
+        raise RuntimeError("MLflow did not return a registered version")
+    print(f"Run {info.run_id}, registered fraud-model v{info.registered_model_version}")
+    if output := os.getenv("GITHUB_OUTPUT"):
+        with open(output, "a") as stream:
+            print(f"version={info.registered_model_version}", file=stream)
+            print(f"run_id={info.run_id}", file=stream)
 
     with open("metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
