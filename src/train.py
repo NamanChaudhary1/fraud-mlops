@@ -7,10 +7,10 @@ from sklearn.metrics import average_precision_score, precision_recall_curve
 
 from src.data import load_split
 
+X_tr, y_tr, X_te, y_te = load_split(validate=True)
+
 mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db"))
 mlflow.set_experiment("fraud-detection")
-
-X_tr, y_tr, X_te, y_te = load_split()
 
 params = {
     "n_estimators": 300,

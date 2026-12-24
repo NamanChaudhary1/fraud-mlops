@@ -9,14 +9,42 @@ stages:
       size: 150828752
     - path: src/data.py
       hash: md5
-      md5: 04044828a029f4e6369d487552b5ae99
-      size: 337
+      md5: 1420982654299c7cb72731bcfffb9887
+      size: 703
     - path: src/train.py
       hash: md5
-      md5: d0e0f7b1de7b71e9bd50f5eb418b0ecb
-      size: 1282
+      md5: a6a6a39298b47b4533ff39f3d9ead61d
+      size: 1340
+    - path: src/validate.py
+      hash: md5
+      md5: ad586e4724292ab7b855c7518794a8d3
+      size: 1349
+    - path: validation.json
+      hash: md5
+      md5: 205d12aaaee05aba4463fc9508e2f7b2
+      size: 97
     outs:
     - path: metrics.json
       hash: md5
       md5: 5c085f2910da0f3f1c363df90c12c00e
       size: 85
+  validate:
+    cmd: python -m src.validate
+    deps:
+    - path: data/creditcard.csv
+      hash: md5
+      md5: e90efcb83d69faf99fcab8b0255024de
+      size: 150828752
+    - path: src/data.py
+      hash: md5
+      md5: 1420982654299c7cb72731bcfffb9887
+      size: 703
+    - path: src/validate.py
+      hash: md5
+      md5: ad586e4724292ab7b855c7518794a8d3
+      size: 1349
+    outs:
+    - path: validation.json
+      hash: md5
+      md5: 205d12aaaee05aba4463fc9508e2f7b2
+      size: 97

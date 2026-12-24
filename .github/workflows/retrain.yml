@@ -28,5 +28,7 @@ jobs:
           dvc remote modify origin --local user ${{ secrets.DAGSHUB_USER }}
           dvc remote modify origin --local password ${{ secrets.DAGSHUB_TOKEN }}
           dvc pull
+      - name: Validate training data
+        run: python -m src.validate
       - run: python -m src.train
       - run: python -m src.promote

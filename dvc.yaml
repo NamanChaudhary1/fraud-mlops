@@ -1,8 +1,19 @@
 stages:
+  validate:
+    cmd: python -m src.validate
+    deps:
+      - src/validate.py
+      - src/data.py
+      - data/creditcard.csv
+    metrics:
+      - validation.json:
+          cache: false
   train:
     cmd: python -m src.train
     deps:
       - src/train.py
+      - validation.json
+      - src/validate.py
       - src/data.py
       - data/creditcard.csv
     metrics:
