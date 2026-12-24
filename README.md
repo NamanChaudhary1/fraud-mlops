@@ -6,7 +6,7 @@ A credit card fraud classifier with versioned data, an automated model promotion
 
 **Production model v3 caught 58 of 75 frauds** in the final 56,962 transactions at the default threshold of 0.5. It flagged 65 transactions, including 7 false positives. The [serving check](scripts/check_serving.py) also confirmed that two live predictions matched offline inference using the exact version reported by the API.
 
-[Architecture](#architecture) · [Run locally](#run-locally) · [Live drift demo](#live-drift-demo) · [Training and release](#training-and-release) · [Experiments](#experiments)
+[Architecture](#architecture) · [Run locally](#run-locally) · [Live drift demo](#live-drift-demo) · [Delayed labels](#delayed-labels) · [Training and release](#training-and-release) · [Experiments](#experiments)
 
 ## Architecture
 
@@ -31,6 +31,10 @@ flowchart TD
         Client["Client or replay script"] -->|"POST /predict"| API
         API -->|"Score, decision, transaction ID and version"| Client
         API --> Store[("SQLite prediction log")]
+        Client -->|"Replay only"| Pending["Delayed ground truth CSV"]
+        Pending --> Reveal["Label importer"]
+        Reveal -->|"Join by transaction ID"| Store
+        Store -->|"Labeled outcomes by version"| API
         API -->|"/metrics every 5 seconds"| Prom["Prometheus"]
         Prom --> Grafana["Grafana Fraud Scoring dashboard"]
         Client --> Ref["Replay reference sample"]
@@ -106,6 +110,24 @@ Run `python -m monitoring.psi_check --live --watch 60` to check once per minute.
 
 For historical replay, use `python -m monitoring.replay --source test --out monitoring/current_natural.csv`. Run `python -m monitoring.psi_check` for all three saved scenarios or `python -m monitoring.drift_report natural` for an Evidently HTML report.
 
+## Delayed labels
+
+Replay a chronological holdout window and simulate a 60-second delay before the true fraud labels become available. The API receives only the features. The replay writes each returned transaction ID, the original `Class`, and the earliest arrival time to a separate local CSV. Use a new label filename for each replay.
+
+```bash
+python -m monitoring.replay --source test --offset 24000 --n 1000 --out monitoring/current_labeled.csv --labels monitoring/traffic/demo.csv --delay-seconds 60
+python -m monitoring.labels monitoring/traffic/demo.csv
+```
+
+The importer attaches only labels that are due when it starts. Run it again after the delay to pick up pending rows. Repeated labels are safe to import, conflicting labels roll back the batch, and missing or expired IDs are reported. The simulation uses the original transaction features and excludes injected drift.
+
+Open the [Fraud Scoring dashboard](http://localhost:3000/d/fraud-scoring). Prometheus scrapes every five seconds. The four panels at the bottom show labeled transactions, confirmed frauds, precision and recall by the version that made each prediction. Metrics cover the labeled subset of the latest 10,000 retained predictions. Unlabeled predictions are excluded.
+
+- **Precision** divides confirmed frauds caught by the number of labeled transactions flagged as fraud.
+- **Recall** divides confirmed frauds caught by the number of confirmed frauds.
+
+A missing denominator leaves the corresponding rate blank. In a local replay of this 1,000-row window, v3 flagged four transactions and all four were frauds. It missed two of the six confirmed frauds, giving 100% precision and 66.7% recall. This short replay demonstrates the reporting pipeline. Use the full holdout for model comparisons.
+
 ## Training and release
 
 The [DVC pipeline](dvc.yaml) runs validation before training. The [data loader](src/data.py) sorts by transaction time and reserves the latest 20% for evaluation. The training period contains 417 frauds in 227,845 transactions. XGBoost weights positive examples using the training class ratio.
@@ -146,7 +168,7 @@ The same training settings produced different scores across environments. The ca
 
 ## Limits and next steps
 
-- **Static data.** Retraining uses the same DVC snapshot. A future replay can reveal labels later and join them to transaction IDs to measure precision and recall by model version.
+- **Static data.** Retraining uses the same DVC snapshot. The delayed-label demo simulates feedback using historical labels.
 - **Small holdout.** One additional fraud changes recall by 1.33 percentage points. Use fresh labeled periods for future model comparisons and select the threshold on a separate validation window.
 - **Local monitoring.** PSI measures input shifts. Delayed labels are needed to measure changes in fraud detection performance. The SQLite log is bounded and the watcher runs on demand.
 - **Deployment.** Add Locust load tests, alert rules and a Helm deployment on kind. A transaction-history feature store would require customer identifiers, which the [credit card dataset](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) lacks.

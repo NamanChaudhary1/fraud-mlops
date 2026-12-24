@@ -8,11 +8,12 @@ import mlflow.xgboost
 import pandas as pd
 from fastapi import FastAPI, Request, Response
 from mlflow import MlflowClient
-from prometheus_client import (CONTENT_TYPE_LATEST, Counter, Gauge, Histogram,
+from prometheus_client import (CONTENT_TYPE_LATEST, REGISTRY, Counter, Gauge, Histogram,
                                generate_latest)
 from pydantic import ConfigDict, create_model
 
 from src import traffic
+from src.performance import PerformanceCollector
 
 mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db"))
 
@@ -48,7 +49,14 @@ async def lifespan(app):
     state["model"] = mlflow.xgboost.load_model(f"models:/{NAME}/{version}")
     state["version"] = version
     MODEL_INFO.labels(version).set(1)
-    yield
+    collector = PerformanceCollector(TRAFFIC_DB) if TRAFFIC_DB else None
+    if collector:
+        REGISTRY.register(collector)
+    try:
+        yield
+    finally:
+        if collector:
+            REGISTRY.unregister(collector)
 
 
 app = FastAPI(title="fraud-scoring", lifespan=lifespan)

@@ -65,6 +65,48 @@
         "legendFormat": "v{{version}}",
         "instant": true
       }]
+    },
+    {
+      "id": 6, "type": "stat", "title": "Labeled transactions by model version",
+      "gridPos": { "x": 6, "y": 16, "w": 9, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "options": { "textMode": "value_and_name", "colorMode": "none" },
+      "targets": [{
+        "refId": "A", "expr": "fraud_labeled_transactions",
+        "legendFormat": "v{{version}}", "instant": true
+      }]
+    },
+    {
+      "id": 7, "type": "stat", "title": "Confirmed frauds by model version",
+      "gridPos": { "x": 15, "y": 16, "w": 9, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "options": { "textMode": "value_and_name", "colorMode": "none" },
+      "targets": [{
+        "refId": "A", "expr": "fraud_confirmed_frauds",
+        "legendFormat": "v{{version}}", "instant": true
+      }]
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "Precision by model version",
+      "description": "Among labeled transactions flagged as fraud, the share confirmed as fraud. Empty when there are no labeled flags.",
+      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 1, "min": 0, "max": 1 }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] } },
+      "targets": [{
+        "refId": "A", "expr": "fraud_model_precision", "legendFormat": "v{{version}}"
+      }]
+    },
+    {
+      "id": 9, "type": "timeseries", "title": "Recall by model version",
+      "description": "Among confirmed frauds, the share flagged by the model. Empty when there are no confirmed frauds.",
+      "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 1, "min": 0, "max": 1 }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] } },
+      "targets": [{
+        "refId": "A", "expr": "fraud_model_recall", "legendFormat": "v{{version}}"
+      }]
     }
   ]
 }
