@@ -4,3 +4,7 @@ mlruns
 mlflow.db
 .git
 .env
+monitoring/traffic/
+monitoring/*.csv
+fraud.json
+normal.json

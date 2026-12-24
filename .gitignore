@@ -6,3 +6,4 @@ __pycache__/
 fraud.json
 normal.json
 monitoring/*.csv
+monitoring/traffic/

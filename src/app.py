@@ -1,6 +1,7 @@
 import os
 import time
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import mlflow
 import mlflow.xgboost
@@ -9,14 +10,20 @@ from fastapi import FastAPI, Request, Response
 from mlflow import MlflowClient
 from prometheus_client import (CONTENT_TYPE_LATEST, Counter, Gauge, Histogram,
                                generate_latest)
-from pydantic import create_model
+from pydantic import ConfigDict, create_model
+
+from src import traffic
 
 mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db"))
 
 NAME, ALIAS = "fraud-model", "production"
 THRESHOLD = float(os.getenv("THRESHOLD", "0.5"))
 FIELDS = ["Time"] + [f"V{i}" for i in range(1, 29)] + ["Amount"]
-Transaction = create_model("Transaction", **{f: (float, ...) for f in FIELDS})
+TRAFFIC_DB = os.getenv("TRAFFIC_DB")
+Transaction = create_model(
+    "Transaction", __config__=ConfigDict(allow_inf_nan=False),
+    **{f: (float, ...) for f in FIELDS},
+)
 
 REQUESTS = Counter("fraud_http_requests_total", "HTTP requests", ["path", "status"])
 LATENCY = Histogram(
@@ -35,8 +42,10 @@ state = {}
 
 @asynccontextmanager
 async def lifespan(app):
+    if TRAFFIC_DB:
+        traffic.initialize(TRAFFIC_DB)
     version = MlflowClient().get_model_version_by_alias(NAME, ALIAS).version
-    state["model"] = mlflow.xgboost.load_model(f"models:/{NAME}@{ALIAS}")
+    state["model"] = mlflow.xgboost.load_model(f"models:/{NAME}/{version}")
     state["version"] = version
     MODEL_INFO.labels(version).set(1)
     yield
@@ -70,12 +79,17 @@ def health():
 
 @app.post("/predict")
 def predict(tx: Transaction):
-    row = pd.DataFrame([tx.model_dump()], columns=FIELDS)
+    features = tx.model_dump()
+    row = pd.DataFrame([features], columns=FIELDS)
     proba = float(state["model"].predict_proba(row)[:, 1][0])
     is_fraud = proba >= THRESHOLD
+    transaction_id = str(uuid4())
+    if TRAFFIC_DB:
+        traffic.record(TRAFFIC_DB, transaction_id, state["version"], proba, is_fraud, features)
     PREDICTIONS.labels("fraud" if is_fraud else "legit").inc()
     SCORES.observe(proba)
     return {
+        "transaction_id": transaction_id,
         "fraud_probability": proba,
         "is_fraud": is_fraud,
         "model_version": state["version"],

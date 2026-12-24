@@ -32,11 +32,15 @@ if args.drift:
 
 session = requests.Session()
 scores = []
+ids = []
 for rec in sample.to_dict("records"):
     r = session.post("http://localhost:8000/predict", json=rec, timeout=10)
     r.raise_for_status()
-    scores.append(r.json()["fraud_probability"])
+    result = r.json()
+    scores.append(result["fraud_probability"])
+    ids.append(result["transaction_id"])
 
 sample["prediction"] = scores
+sample["transaction_id"] = ids
 sample.to_csv(args.out, index=False)
 print(f"sent {len(sample)} requests, saved {args.out}")
